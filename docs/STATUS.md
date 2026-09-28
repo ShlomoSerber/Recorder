@@ -11,11 +11,12 @@ and a proper project, so on 2026-09-28:
 - Package `grabadora` → `recorder` (`Conflicts/Replaces: grabadora`, apt removes the old one).
 - Binaries `grabadora`, `grabadora-transcribir` → `recorder`, `recorder-transcribe`.
 - Paths: `~/Music/Grabadora` → `~/Music/Recorder` (moved by hand, it only had one recording);
-  `~/.local/share/grabadora` → `~/.local/share/recorder` (old one was empty, can be deleted);
+  `~/.local/share/grabadora` → `~/.local/share/recorder`;
   config `~/.config/grabadora/modelo` → `~/.config/recorder/config` (`model=`, `language=`).
 - New: `recorder-transcribe FILE…` queues files by hand; `install.sh` builds + installs from
   any directory; `tests/test_queue.py`.
-- The old scratch copy lives in `~/Desktop/No memory/grabadora/`; superseded.
+- The old scratch copy (`~/Desktop/No memory/grabadora/`) and `~/.local/share/grabadora` were deleted;
+  recorder 2.0.0 is installed and apt removed `grabadora`.
 
 ## Verified
 
@@ -24,8 +25,8 @@ and a proper project, so on 2026-09-28:
   worker kills whisper (PDEATHSIG).
 - Transcribed a real 34-minute meeting recorded with v1.0.0 using `large-v3-turbo`: 17 min
   (≈0.5× audio length), 3474 words, no repetition loops.
-- v2.0.0: `tests/test_queue.py` passes (all 5 scenarios, 3 min). Not installed yet and the
-  window was not clicked through; do that after `./install.sh`.
+- v2.0.0: `tests/test_queue.py` passes (all 5 scenarios, 3 min). Installed 2026-09-28; the
+  window was not clicked through by Claude; the user installed it and uses it.
 
 ## Open / not verified
 
