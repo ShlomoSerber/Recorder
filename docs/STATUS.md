@@ -24,8 +24,8 @@ and a proper project, so on 2026-09-28:
   worker kills whisper (PDEATHSIG).
 - Transcribed a real 34-minute meeting recorded with v1.0.0 using `large-v3-turbo`: 17 min
   (≈0.5× audio length), 3474 words, no repetition loops.
-- v2.0.0 itself (English rename) is built but **not installed or run yet**; run
-  `python3 tests/test_queue.py` and click through the window after `./install.sh`.
+- v2.0.0: `tests/test_queue.py` passes (all 5 scenarios, 3 min). Not installed yet and the
+  window was not clicked through; do that after `./install.sh`.
 
 ## Open / not verified
 
