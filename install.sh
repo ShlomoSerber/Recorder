@@ -2,6 +2,10 @@
 # Build and install the current version. Works from any directory:
 #   ~/Desktop/My\ Projects/recorder/install.sh
 set -euo pipefail
+if [ "$EUID" -eq 0 ]; then
+  echo "Run without sudo; the script asks for it when installing the .deb." >&2
+  exit 1
+fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 deb="$("$HERE/build.sh")"
 echo "== installing $deb"

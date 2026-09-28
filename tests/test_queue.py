@@ -37,6 +37,7 @@ def sample_clip():
 
 
 def load_app():
+    sys.dont_write_bytecode = True  # no __pycache__ inside pkg/
     loader = importlib.machinery.SourceFileLoader("recorder_app", os.path.join(BIN, "recorder"))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("recorder_app", loader))
     loader.exec_module(mod)
