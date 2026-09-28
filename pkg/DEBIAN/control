@@ -1,0 +1,13 @@
+Package: recorder
+Version: 2.0.0
+Section: sound
+Priority: optional
+Architecture: all
+Depends: python3, python3-gi, gir1.2-gtk-3.0, ffmpeg, pulseaudio-utils, libnotify-bin, util-linux
+Conflicts: grabadora
+Replaces: grabadora
+Maintainer: Shlomo Serber <80367349+ShlomoSerber@users.noreply.github.com>
+Description: Simple recorder for mic + system audio, with transcription
+ ffmpeg wrapper with Record, Pause and Save buttons.
+ Saves to ~/Music/Recorder with the date as file name and transcribes
+ in the background with whisper-ctranslate2 (installed with pipx).

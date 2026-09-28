@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Recorder: records mic + system audio with ffmpeg and saves to ~/Music/Recorder.
+
+On save, the mp3 is queued so recorder-transcribe writes a .txt next to it in the background.
+"""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from datetime import datetime
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk  # noqa: E402
+
+APP_NAME = "Recorder"
+DATA = os.path.join(GLib.get_user_data_dir(), "recorder")
+QUEUE = os.path.join(DATA, "queue")
+FAILED = os.path.join(DATA, "failed")
+STATUS = os.path.join(DATA, "status.json")
+WORKER_LOG = os.path.join(DATA, "transcriber.log")
+
+
+def music_dir():
+    base = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_MUSIC)
+    return os.path.join(base or os.path.expanduser("~/Music"), APP_NAME)
+
+
+def pactl(*args):
+    return subprocess.run(["pactl", *args], capture_output=True, text=True).stdout.strip()
+
+
+class Recording:
+    """One recording. Each pause closes a segment; save concatenates them."""
+
+    def __init__(self):
+        self.proc = None
+        self.segments = []
+        self.tmpdir = tempfile.mkdtemp(prefix="recorder-")
+
+    def start_segment(self):
+        path = os.path.join(self.tmpdir, f"seg{len(self.segments):03d}.mp3")
+        monitor = pactl("get-default-sink") + ".monitor"
+        mic = pactl("get-default-source") or "default"
+        cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "pulse", "-i", mic,
+            "-f", "pulse", "-i", monitor,
+            "-filter_complex", "amix=inputs=2:duration=longest:normalize=0",
+            "-ac", "1", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "96k",
+            path,
+        ]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        self.segments.append(path)
+
+    def died(self):
+        return self.proc is not None and self.proc.poll() is not None
+
+    def stop_segment(self):
+        if not self.proc:
+            return
+        try:
+            self.proc.stdin.write(b"q")
+            self.proc.stdin.flush()
+            self.proc.wait(timeout=5)
+        except Exception:
+            self.proc.send_signal(signal.SIGINT)
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self.proc = None
+
+    def save(self):
+        """Return the mp3 path, or None if nothing was recorded.
+
+        On failure the segments stay in self.tmpdir and the exception propagates.
+        """
+        self.stop_segment()
+        segs = [s for s in self.segments if os.path.exists(s) and os.path.getsize(s) > 0]
+        if not segs:
+            self.discard()
+            return None
+        outdir = music_dir()
+        os.makedirs(outdir, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        out = os.path.join(outdir, stamp + ".mp3")
+        n = 2
+        while os.path.exists(out):
+            out = os.path.join(outdir, f"{stamp}_{n}.mp3")
+            n += 1
+        partial = out + ".part"
+        if len(segs) == 1:
+            shutil.copyfile(segs[0], partial)
+        else:
+            listfile = os.path.join(self.tmpdir, "list.txt")
+            with open(listfile, "w") as f:
+                for s in segs:
+                    f.write(f"file '{s}'\n")
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                 "-f", "concat", "-safe", "0", "-i", listfile, "-c", "copy", "-f", "mp3", partial],
+                check=True,
+            )
+        os.replace(partial, out)
+        self.discard()
+        return out
+
+    def discard(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+
+class Transcriber:
+    """Queues jobs on disk and launches recorder-transcribe as an independent process."""
+
+    def __init__(self):
+        os.makedirs(QUEUE, exist_ok=True)
+        self.children = []
+
+    def enqueue(self, mp3):
+        job = os.path.join(QUEUE, f"{time.time_ns()}.job")
+        with open(job + ".tmp", "w") as f:
+            f.write(mp3 + "\n")
+        os.replace(job + ".tmp", job)
+        self.launch()
+
+    def launch(self):
+        # start_new_session: the transcriber keeps running after the app closes.
+        with open(WORKER_LOG, "a") as log:
+            self.children.append(subprocess.Popen(
+                ["recorder-transcribe"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=True,
+            ))
+
+    def reap(self):
+        self.children = [c for c in self.children if c.poll() is None]
+
+    def pending(self):
+        return len([f for f in os.listdir(QUEUE) if f.endswith(".job")])
+
+    def failed(self):
+        return len([f for f in os.listdir(FAILED) if f.endswith(".job")]) if os.path.isdir(FAILED) else 0
+
+    def current(self):
+        try:
+            with open(STATUS) as f:
+                st = json.load(f)
+            os.kill(st["pid"], 0)
+            return st
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def summary(self):
+        cur = self.current()
+        pending = self.pending()
+        parts = []
+        if cur:
+            mins = int((time.time() - cur["started"]) // 60)
+            parts.append(f"Transcribing {os.path.basename(cur['file'])} ({mins} min)")
+            pending -= 1
+        if pending > 0:
+            parts.append(f"{pending} queued")
+        failed = self.failed()
+        if failed:
+            parts.append(f"{failed} failed, see {FAILED}")
+        return " · ".join(parts)
+
+
+class Window(Gtk.Window):
+    def __init__(self):
+        super().__init__(title=APP_NAME)
+        self.set_default_size(340, 160)
+        self.set_border_width(16)
+        self.set_icon_name("audio-input-microphone")
+        self.connect("delete-event", self.on_close)
+
+        self.rec = None
+        self.trans = Transcriber()
+        self.state = "idle"
+        self.elapsed = 0.0
+        self.started_at = None
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.add(box)
+
+        self.time_label = Gtk.Label()
+        box.pack_start(self.time_label, False, False, 0)
+
+        buttons = Gtk.Box(spacing=8, homogeneous=True)
+        box.pack_start(buttons, False, False, 0)
+
+        self.btn_record = Gtk.Button(label="● Record")
+        self.btn_record.connect("clicked", self.on_record)
+        self.btn_pause = Gtk.Button(label="⏸ Pause")
+        self.btn_pause.connect("clicked", self.on_pause)
+        self.btn_save = Gtk.Button(label="■ Save")
+        self.btn_save.connect("clicked", self.on_save)
+        for b in (self.btn_record, self.btn_pause, self.btn_save):
+            buttons.pack_start(b, True, True, 0)
+
+        self.status = Gtk.Label()
+        self.status.set_line_wrap(True)
+        self.status.set_selectable(True)
+        box.pack_start(self.status, False, False, 0)
+
+        self.trans_label = Gtk.Label()
+        self.trans_label.set_line_wrap(True)
+        box.pack_start(self.trans_label, False, False, 0)
+
+        self.btn_folder = Gtk.Button(label="Open folder")
+        self.btn_folder.connect("clicked", self.on_open_folder)
+        box.pack_start(self.btn_folder, False, False, 0)
+
+        # Resume jobs left pending (app closed, reboot, crash).
+        if self.trans.pending():
+            self.trans.launch()
+
+        GLib.timeout_add(500, self.tick)
+        self.show_all()
+        self.refresh()
+        self.tick()
+
+    def refresh(self):
+        idle = self.state == "idle"
+        self.btn_record.set_visible(idle)
+        self.btn_pause.set_visible(not idle)
+        self.btn_save.set_visible(not idle)
+        self.btn_folder.set_visible(idle)
+        self.btn_pause.set_label("▶ Resume" if self.state == "paused" else "⏸ Pause")
+
+    def current_elapsed(self):
+        if self.started_at is not None:
+            return self.elapsed + time.monotonic() - self.started_at
+        return self.elapsed
+
+    def tick(self):
+        if self.state == "recording" and self.rec.died():
+            # ffmpeg died (device unplugged, etc.): keep what was recorded and pause.
+            self.rec.stop_segment()
+            self.elapsed = self.current_elapsed()
+            self.started_at = None
+            self.state = "paused"
+            self.status.set_text("Recording was interrupted. Resume or save what was recorded.")
+            self.refresh()
+
+        s = int(self.current_elapsed())
+        color = "#d33" if self.state == "recording" else "#888" if self.state == "paused" else ""
+        text = f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
+        fg = f" foreground='{color}'" if color else ""
+        self.time_label.set_markup(f"<span size='xx-large'{fg}>{text}</span>")
+
+        self.trans.reap()
+        self.trans_label.set_text(self.trans.summary())
+        return True
+
+    def on_record(self, _btn):
+        self.rec = Recording()
+        self.rec.start_segment()
+        self.state = "recording"
+        self.elapsed = 0.0
+        self.started_at = time.monotonic()
+        self.status.set_text("")
+        self.refresh()
+
+    def on_pause(self, _btn):
+        if self.state == "recording":
+            self.rec.stop_segment()
+            self.elapsed = self.current_elapsed()
+            self.started_at = None
+            self.state = "paused"
+        else:
+            self.rec.start_segment()
+            self.started_at = time.monotonic()
+            self.state = "recording"
+            self.status.set_text("")
+        self.refresh()
+
+    def save_current(self):
+        """Save and queue the current recording. Return the status text."""
+        rec, self.rec = self.rec, None
+        try:
+            out = rec.save()
+        except Exception as e:
+            return f"Save failed: {e}\nSegments kept in {rec.tmpdir}"
+        if not out:
+            return "Nothing was recorded."
+        self.trans.enqueue(out)
+        return f"Saved to:\n{out}\nThe transcript will appear next to it as .txt"
+
+    def on_save(self, _btn):
+        self.status.set_text(self.save_current())
+        self.state = "idle"
+        self.elapsed = 0.0
+        self.started_at = None
+        self.refresh()
+        self.tick()
+
+    def on_open_folder(self, _btn):
+        os.makedirs(music_dir(), exist_ok=True)
+        subprocess.Popen(["xdg-open", music_dir()])
+
+    def on_close(self, *_):
+        # Closing mid-recording saves it so nothing is lost.
+        if self.state != "idle":
+            self.save_current()
+        Gtk.main_quit()
+        return False
+
+
+if __name__ == "__main__":
+    Window()
+    Gtk.main()

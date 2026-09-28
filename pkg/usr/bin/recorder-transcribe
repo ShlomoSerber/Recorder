@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Process Recorder's transcription queue, one job at a time.
+
+Each job is a file in ~/.local/share/recorder/queue/ holding the mp3 path.
+Usage: recorder-transcribe [FILE.mp3 ...]   (files given are queued first)
+
+A lock guarantees a single active transcriber; others wait their turn.
+If the process dies mid-job, the job stays queued and is resumed later.
+
+Settings (environment wins over ~/.config/recorder/config, "key=value" lines):
+  RECORDER_MODEL    / model=     whisper model (default large-v3-turbo)
+  RECORDER_LANGUAGE / language=  spoken language (default es)
+"""
+import ctypes
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+DATA = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "recorder")
+QUEUE = os.path.join(DATA, "queue")
+FAILED = os.path.join(DATA, "failed")
+WORK = os.path.join(DATA, "work")
+LOCK = os.path.join(DATA, "transcriber.lock")
+STATUS = os.path.join(DATA, "status.json")
+CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "recorder", "config")
+
+DEFAULTS = {"model": "large-v3-turbo", "language": "es"}
+
+
+def setting(key):
+    env = os.environ.get("RECORDER_" + key.upper())
+    if env:
+        return env
+    try:
+        with open(CONFIG) as f:
+            for line in f:
+                k, sep, v = line.partition("=")
+                if sep and k.strip() == key and v.strip():
+                    return v.strip()
+    except OSError:
+        pass
+    return DEFAULTS[key]
+
+
+def whisper_bin():
+    return shutil.which("whisper-ctranslate2") or next(
+        (p for p in [os.path.expanduser("~/.local/bin/whisper-ctranslate2")] if os.path.exists(p)), None
+    )
+
+
+def die_with_parent():
+    # If this process dies, whisper dies too: two transcriptions never run in parallel.
+    ctypes.CDLL("libc.so.6").prctl(1, 9)  # PR_SET_PDEATHSIG, SIGKILL
+
+
+def notify(title, body=""):
+    subprocess.run(["notify-send", "-a", "Recorder", "-i", "audio-input-microphone", title, body],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def enqueue(path):
+    job = os.path.join(QUEUE, f"{time.time_ns()}.job")
+    with open(job + ".tmp", "w") as f:
+        f.write(os.path.abspath(path) + "\n")
+    os.replace(job + ".tmp", job)
+
+
+def pending_jobs():
+    return sorted(f for f in os.listdir(QUEUE) if f.endswith(".job"))
+
+
+def fail(job, mp3, reason):
+    os.makedirs(FAILED, exist_ok=True)
+    os.replace(os.path.join(QUEUE, job), os.path.join(FAILED, job))
+    with open(os.path.join(FAILED, job + ".log"), "w") as f:
+        f.write(f"{mp3}\n{reason}\n")
+    log(f"FAILED {mp3}: {reason}")
+    notify("Transcription failed", f"{os.path.basename(mp3)}\nDetails in {FAILED}")
+
+
+def transcribe(job, whisper):
+    with open(os.path.join(QUEUE, job)) as f:
+        mp3 = f.read().strip()
+    if not os.path.exists(mp3):
+        fail(job, mp3, "The audio file no longer exists.")
+        return
+    base = os.path.splitext(os.path.basename(mp3))[0]
+    final_txt = os.path.join(os.path.dirname(mp3), base + ".txt")
+
+    with open(STATUS, "w") as f:
+        json.dump({"pid": os.getpid(), "file": mp3, "started": time.time()}, f)
+
+    shutil.rmtree(WORK, ignore_errors=True)
+    os.makedirs(WORK)
+    model = setting("model")
+    log(f"Transcribing {mp3} with {model}")
+    cmd = [
+        "nice", "-n", "19", "ionice", "-c", "3",
+        whisper, mp3,
+        "--model", model, "--language", setting("language"),
+        "--device", "cpu", "--compute_type", "int8", "--threads", str(os.cpu_count() // 2 or 1),
+        "--vad_filter", "True",
+        "--output_format", "txt", "--output_dir", WORK,
+        "--verbose", "False",
+    ]
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            preexec_fn=die_with_parent)
+    produced = os.path.join(WORK, base + ".txt")
+    if result.returncode != 0 or not os.path.exists(produced):
+        fail(job, mp3, f"whisper exited with code {result.returncode}\n{result.stdout[-4000:]}")
+        return
+
+    # Move to a temp name next to the target, then rename: the .txt appears complete or not at all.
+    tmp_txt = final_txt + ".part"
+    shutil.move(produced, tmp_txt)
+    os.replace(tmp_txt, final_txt)
+    os.remove(os.path.join(QUEUE, job))
+    log(f"Done {final_txt}")
+    notify("Transcript ready", os.path.basename(final_txt))
+
+
+def main():
+    for d in (QUEUE, FAILED):
+        os.makedirs(d, exist_ok=True)
+    for path in sys.argv[1:]:
+        if not os.path.isfile(path):
+            print(f"not a file: {path}", file=sys.stderr)
+            return 2
+        enqueue(path)
+    whisper = whisper_bin()
+    if not whisper:
+        notify("whisper-ctranslate2 is missing", "Install it with: pipx install whisper-ctranslate2")
+        log("whisper-ctranslate2 not found; jobs stay queued.")
+        return 1
+
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # wait if another transcriber is working
+        try:
+            while jobs := pending_jobs():
+                transcribe(jobs[0], whisper)
+        finally:
+            if os.path.exists(STATUS):
+                os.remove(STATUS)
+            shutil.rmtree(WORK, ignore_errors=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

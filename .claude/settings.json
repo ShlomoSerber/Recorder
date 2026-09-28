@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./build.sh)",
+      "Bash(python3 tests/test_queue.py)",
+      "Bash(tail *transcriber.log*)",
+      "Bash(ls ~/.local/share/recorder*)",
+      "Bash(ls ~/Music/Recorder*)",
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)"
+    ],
+    "deny": [
+      "Bash(rm *Music/Recorder*)"
+    ]
+  }
+}
