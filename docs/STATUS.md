@@ -19,6 +19,8 @@ new tab of active transcriptions; a notification when it finishes.
   Dismiss, done rows. The notification Open path was checked with fake `notify-send`/`xdg-open`;
   a real notification on the user's desktop was not shown by Claude.
 - Not verified: Record → Pause → Resume → Save with the new layout (needs recording; ask first).
+- Pushed to `origin/main` (837c142). The user runs `install.sh` themselves; check with
+  `dpkg -s recorder | grep Version` that 2.1.0 is installed before assuming it.
 
 ## 2026-09-28 — v2.0.0: renamed to Recorder, moved to its own repo
 
