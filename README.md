@@ -5,8 +5,13 @@ It records the microphone and the system audio into one mp3, then transcribes it
 with Whisper so the text can be handed to Claude for a summary.
 
 - **Record / Pause / Save.** Files land in `~/Music/Recorder/YYYY-MM-DD_HH-MM-SS.mp3`.
-- **Automatic transcript.** Saving queues a background job; `…/same-name.txt` appears when done
-  and a desktop notification fires. Nothing leaves the machine.
+- **Transcribe on demand.** After saving, the **Transcribe** button has the last recording
+  preselected; pick any other audio or video file instead if you want. `…/same-name.txt`
+  appears next to it. Nothing leaves the machine.
+- **See what is happening.** The **Transcriptions** tab shows a progress bar and time left for
+  the running job, the queue, failures (Retry / Dismiss) and finished ones (Open). The tab
+  shows a spinner while anything is active. When a transcript is ready, a notification stays
+  on screen until dismissed; clicking it opens the `.txt`.
 - **Safe state.** The queue lives on disk, one transcriber runs at a time, jobs survive app
   close, crashes and reboots, and a new recording can start while an old one transcribes.
 
@@ -25,8 +30,9 @@ The first transcription downloads the model (~1.6 GB for `large-v3-turbo`).
 ## Use
 
 - Open **Recorder** from the app menu, or run `recorder`.
-- Transcribe any audio file by hand: `recorder-transcribe path/to/file.mp3`
-  (the `.txt` is written next to it).
+- Transcribe from the window: **Transcribe** in the Record tab, then watch the Transcriptions tab.
+- Or from a terminal: `recorder-transcribe path/to/file.mp3` (the `.txt` is written next to it;
+  the window shows it in the Transcriptions tab too).
 
 ## Settings
 

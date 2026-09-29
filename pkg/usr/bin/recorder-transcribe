@@ -10,11 +10,17 @@ If the process dies mid-job, the job stays queued and is resumed later.
 Settings (environment wins over ~/.config/recorder/config, "key=value" lines):
   RECORDER_MODEL    / model=     whisper model (default large-v3-turbo)
   RECORDER_LANGUAGE / language=  spoken language (default es)
+RECORDER_NOTIFY=0 turns desktop notifications off (used by the tests).
+
+While a job runs, status.json holds {pid, job, file, started, duration, position}:
+position is how far whisper got into the audio, in seconds, so the app can show progress.
 """
+import collections
 import ctypes
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +35,8 @@ STATUS = os.path.join(DATA, "status.json")
 CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "recorder", "config")
 
 DEFAULTS = {"model": "large-v3-turbo", "language": "es"}
+# whisper prints one line per segment: "[01:02.300 --> 01:07.900]  text" (hours when needed).
+SEGMENT = re.compile(r"^\[(?:[\d:.]+) --> (?:(\d+):)?(\d+):(\d+(?:\.\d+)?)\]")
 
 
 def setting(key):
@@ -57,9 +65,23 @@ def die_with_parent():
     ctypes.CDLL("libc.so.6").prctl(1, 9)  # PR_SET_PDEATHSIG, SIGKILL
 
 
-def notify(title, body=""):
-    subprocess.run(["notify-send", "-a", "Recorder", "-i", "audio-input-microphone", title, body],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def notify(title, body="", open_path=None):
+    """Critical urgency: the notification stays until dismissed, so a finished job is not missed.
+
+    With open_path, clicking the notification (or its Open button) opens that file. notify-send
+    waits for the click, so it runs detached and the worker moves on to the next job.
+    """
+    if os.environ.get("RECORDER_NOTIFY") == "0":
+        return
+    cmd = ["notify-send", "-a", "Recorder", "-i", "audio-input-microphone", "-u", "critical"]
+    if not open_path:
+        subprocess.run(cmd + [title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    cmd += ["-A", "default=Open", "-A", "open=Open", title, body]
+    script = 'case "$("$@")" in default|open) exec xdg-open "$OPEN_PATH";; esac'
+    subprocess.Popen(["sh", "-c", script, "notify", *cmd], env={**os.environ, "OPEN_PATH": open_path},
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
 
 
 def log(msg):
@@ -71,6 +93,21 @@ def enqueue(path):
     with open(job + ".tmp", "w") as f:
         f.write(os.path.abspath(path) + "\n")
     os.replace(job + ".tmp", job)
+
+
+def write_status(status):
+    with open(STATUS + ".tmp", "w") as f:
+        json.dump(status, f)
+    os.replace(STATUS + ".tmp", STATUS)
+
+
+def audio_duration(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                         capture_output=True, text=True).stdout.strip()
+    try:
+        return float(out)
+    except ValueError:
+        return None
 
 
 def pending_jobs():
@@ -95,8 +132,9 @@ def transcribe(job, whisper):
     base = os.path.splitext(os.path.basename(mp3))[0]
     final_txt = os.path.join(os.path.dirname(mp3), base + ".txt")
 
-    with open(STATUS, "w") as f:
-        json.dump({"pid": os.getpid(), "file": mp3, "started": time.time()}, f)
+    status = {"pid": os.getpid(), "job": job, "file": mp3, "started": time.time(),
+              "duration": audio_duration(mp3), "position": 0.0}
+    write_status(status)
 
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
@@ -109,13 +147,22 @@ def transcribe(job, whisper):
         "--device", "cpu", "--compute_type", "int8", "--threads", str(os.cpu_count() // 2 or 1),
         "--vad_filter", "True",
         "--output_format", "txt", "--output_dir", WORK,
-        "--verbose", "False",
+        "--verbose", "True",  # one line per segment: that is the progress
     ]
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            preexec_fn=die_with_parent)
+    tail = collections.deque(maxlen=100)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            env={**os.environ, "PYTHONUNBUFFERED": "1"}, preexec_fn=die_with_parent)
+    for line in proc.stdout:
+        tail.append(line)
+        m = SEGMENT.match(line)
+        if m:
+            h, mins, secs = m.groups()
+            status["position"] = int(h or 0) * 3600 + int(mins) * 60 + float(secs)
+            write_status(status)
+    code = proc.wait()
     produced = os.path.join(WORK, base + ".txt")
-    if result.returncode != 0 or not os.path.exists(produced):
-        fail(job, mp3, f"whisper exited with code {result.returncode}\n{result.stdout[-4000:]}")
+    if code != 0 or not os.path.exists(produced):
+        fail(job, mp3, f"whisper exited with code {code}\n{''.join(tail)[-4000:]}")
         return
 
     # Move to a temp name next to the target, then rename: the .txt appears complete or not at all.
@@ -124,7 +171,7 @@ def transcribe(job, whisper):
     os.replace(tmp_txt, final_txt)
     os.remove(os.path.join(QUEUE, job))
     log(f"Done {final_txt}")
-    notify("Transcript ready", os.path.basename(final_txt))
+    notify("Transcript ready", os.path.basename(final_txt), open_path=final_txt)
 
 
 def main():

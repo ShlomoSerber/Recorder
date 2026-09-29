@@ -7,10 +7,11 @@ recorder (GTK3 window)                     recorder-transcribe (detached process
   Recording ── ffmpeg per segment            flock(transcriber.lock)   ← one at a time
      pause = close segment                   while queue/*.job:
      save  = concat segments → mp3             status.json {pid, file, started}
-  Transcriber                                   nice/ionice whisper-ctranslate2 → work/
-     enqueue: queue/<ns>.job (atomic)           move txt → <mp3>.txt.part → rename
-     launch worker (start_new_session)          delete job  | on error → failed/
-     summary() reads queue + status.json      notify-send
+  Transcribe button → Transcriber             nice/ionice whisper-ctranslate2 → work/
+     enqueue: queue/<ns>.job (atomic)            each segment line → status.json position
+     launch worker (start_new_session)          move txt → <mp3>.txt.part → rename
+  Transcriptions tab                            delete job  | on error → failed/
+     jobs() reads queue + status.json + failed  notify-send (critical, Open action)
 ```
 
 ## Recording
@@ -42,6 +43,26 @@ recorder (GTK3 window)                     recorder-transcribe (detached process
 - Output is atomic: whisper writes into `work/`, the txt is moved to `<mp3>.txt.part` next to
   the audio and renamed. A `.txt` either is complete or does not exist.
 - Low priority (`nice 19`, `ionice idle`) so a transcription does not disturb a live call.
+- Transcription is manual since 2.1.0: saving only saves. The user picks the file (last
+  recording preselected) and presses Transcribe. Closing the window mid-recording saves only.
+
+## Progress and notifications
+
+- `status.json` = `{pid, job, file, started, duration, position}`, rewritten atomically.
+  `duration` comes from `ffprobe`. `position` is the end time of the last segment whisper
+  printed (`--verbose True`, `PYTHONUNBUFFERED=1` so lines arrive live). Segments cover
+  ~15-30 s of audio, so the bar moves in steps. whisper can print a segment past the end of the
+  audio, so the GUI caps the fraction at 99 %. Before the first segment the bar pulses
+  ("loading the model").
+- The GUI polls every 500 ms. It rebuilds the job list only when the set of (job, state) pairs
+  changes, and otherwise updates rows in place, so buttons and spinners are not recreated.
+- "Done" rows are display-only memory: a job seen running/queued that left the queue without
+  landing in `failed/`, and whose `.txt` exists. They reset when the app restarts; the `.txt`
+  files are the real record.
+- Notifications use `-u critical` so GNOME keeps them until dismissed (the normal ones were
+  missed). "Transcript ready" has `default`/`open` actions; `notify-send` waits for the click,
+  so it runs in a detached `sh` that calls `xdg-open`, and the worker does not block.
+  `RECORDER_NOTIFY=0` turns them off (tests).
 - `--vad_filter True` skips silence: faster, and fewer hallucinations on silent stretches.
 
 ## Model choice (measured 2026-09-25, Ryzen 7 5700U, CPU only, int8)

@@ -1,5 +1,5 @@
 Package: recorder
-Version: 2.0.0
+Version: 2.1.0
 Section: sound
 Priority: optional
 Architecture: all
@@ -9,5 +9,6 @@ Replaces: grabadora
 Maintainer: Shlomo Serber <80367349+ShlomoSerber@users.noreply.github.com>
 Description: Simple recorder for mic + system audio, with transcription
  ffmpeg wrapper with Record, Pause and Save buttons.
- Saves to ~/Music/Recorder with the date as file name and transcribes
- in the background with whisper-ctranslate2 (installed with pipx).
+ Saves to ~/Music/Recorder with the date as file name. The Transcribe
+ button transcribes a recording (or any audio file) in the background with
+ whisper-ctranslate2 (installed with pipx); a tab shows progress.

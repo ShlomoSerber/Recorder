@@ -59,6 +59,7 @@ def main():
     os.environ["XDG_DATA_HOME"] = os.path.join(tmp, "data")
     os.environ["XDG_CONFIG_HOME"] = os.path.join(tmp, "config")
     os.environ["PATH"] = BIN + os.pathsep + os.environ["PATH"]
+    os.environ["RECORDER_NOTIFY"] = "0"  # critical notifications would pile up on the desktop
     music = os.path.join(tmp, "music")
     os.makedirs(music)
 
@@ -78,6 +79,10 @@ def main():
         running = subprocess.run(["pgrep", "-f", "whisper-ctranslate2 " + music],
                                  capture_output=True, text=True).stdout.split()
         assert len(running) == 1, f"expected 1 whisper, got {running}"
+        assert 29 < t.current()["duration"] < 31, t.current()
+        wait_for(lambda: (c := t.current()) and c["position"] > 0, 120, "progress from whisper")
+        assert [j["state"] for j in t.jobs()] == ["running", "queued", "queued"], t.jobs()
+        assert t.is_queued(files(3)[0])
 
         print("2. kill the transcriber's process group mid-job: another one resumes it")
         wait_for(lambda: (c := t.current()) and c["file"].endswith("a2.mp3"), 300, "job a2")
@@ -110,6 +115,10 @@ def main():
         subprocess.run(["recorder-transcribe"], check=True, capture_output=True)
         assert t.pending() == 0
         assert t.failed() == 1
+        failed = [j for j in t.jobs() if j["state"] == "failed"]
+        assert failed[0]["file"].endswith("gone.mp3") and "no longer exists" in failed[0]["reason"]
+        t.dismiss(failed[0]["key"])
+        assert t.failed() == 0 and not os.listdir(app.FAILED)
         assert os.path.exists(files(4)[1])
 
         print("5. manual use: recorder-transcribe FILE")

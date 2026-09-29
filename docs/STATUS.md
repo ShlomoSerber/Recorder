@@ -2,6 +2,24 @@
 
 Keep this file current. A fresh Claude session reads it first (see `CLAUDE.md`).
 
+## 2026-09-29 — v2.1.0: manual Transcribe button, Transcriptions tab, sticky notification
+
+User request: transcription must not be automatic; after a meeting a Transcribe button with the
+last recording preselected (or any other file); a loader so they know what is happening, in a
+new tab of active transcriptions; a notification when it finishes.
+
+- Save no longer queues. Record tab: file chooser (newest mp3 preselected, updated on save,
+  audio/video filter) + Transcribe. Duplicate files already queued are refused.
+- Transcriptions tab: running (spinner, % bar, elapsed, time left), queued, failed
+  (Retry / Dismiss), done this session (Open). Tab label has a spinner and counts.
+- Worker: real progress in `status.json` (see ARCHITECTURE), critical notification with Open.
+- Verified: `tests/test_queue.py` passes (now also checks progress, `jobs()`, `dismiss()`).
+  The window was clicked through on Claude's own ccdp display (`:103`, isolated XDG dirs, Record
+  disabled): preselect, Transcribe, file chooser, queue behind a running job, progress bar,
+  Dismiss, done rows. The notification Open path was checked with fake `notify-send`/`xdg-open`;
+  a real notification on the user's desktop was not shown by Claude.
+- Not verified: Record → Pause → Resume → Save with the new layout (needs recording; ask first).
+
 ## 2026-09-28 — v2.0.0: renamed to Recorder, moved to its own repo
 
 History: built in a scratch session on 2026-09-25 as `grabadora` (Spanish names, v1.0.0
@@ -30,8 +48,9 @@ and a proper project, so on 2026-09-28:
 
 ## Open / not verified
 
-- The GTK window has not been clicked through end to end by a test (only its classes were
-  driven from Python). After any UI change, open it and click Record → Pause → Resume → Save.
+- Record → Pause → Resume → Save has not been clicked by Claude (it records). After any UI
+  change to recording, ask the user before trying it.
+- No Cancel for a queued or running transcription yet.
 - No volume balance between mic and system audio. If one side is too loud or quiet, add a
   `volume=` filter per input before `amix`.
 - Language is fixed per config, not per recording.
@@ -39,6 +58,11 @@ and a proper project, so on 2026-09-28:
   flag away; diarization would need another tool (e.g. pyannote).
 
 ## Gotchas
+
+- GUI checks: run the window on Claude's ccdp display (`list_surfaces`/`new_display`, then
+  `DISPLAY=:NNN`), never on the user's screen. Load the app from `pkg/usr/bin` with isolated
+  `XDG_DATA_HOME`/`XDG_CONFIG_HOME` and a patched `music_dir`, and disable the Record button.
+- `pkill -f <script>` inside a Bash call also kills that Bash call (its command line matches).
 
 - Tests or manual checks that call `Recording.start_segment()` record the real mic and system
   audio. On 2026-09-25 a test captured a few seconds of a live Meet. Use `tests/test_queue.py`
