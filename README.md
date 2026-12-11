@@ -22,8 +22,7 @@ with Whisper so the text can be handed to Claude for a summary.
 ```
 
 Builds `dist/recorder_<version>_all.deb`, installs it with apt (asks for sudo) and installs
-`whisper-ctranslate2` with pipx if missing. Works from any directory. Replaces the old
-`grabadora` package if present.
+`whisper-ctranslate2` with pipx if missing. Works from any directory.
 
 The first transcription downloads the model (~1.6 GB for `large-v3-turbo`).
 
